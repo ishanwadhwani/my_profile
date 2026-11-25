@@ -1,12 +1,12 @@
 {
   "compilerOptions": {
-    "target": "ES2017",
+    "target": "ES2022",
     "lib": [
       "dom",
       "dom.iterable",
       "esnext"
     ],
-    "allowJs": true,
+    "allowJs": false,
     "skipLibCheck": true,
     "strict": true,
     "noEmit": true,
@@ -26,7 +26,8 @@
       "@/*": [
         "./*"
       ]
-    }
+    },
+    "noUncheckedIndexedAccess": true
   },
   "include": [
     "next-env.d.ts",
@@ -36,6 +37,21 @@
     ".next/dev/types/**/*.ts"
   ],
   "exclude": [
-    "node_modules"
+    "node_modules",
+    "components/About",
+    "components/Contact",
+    "components/Experience",
+    "components/Footer",
+    "components/Hero",
+    "components/MobileDivider",
+    "components/Navbar",
+    "components/Project",
+    "components/ProjectModal",
+    "components/ScrollProgress",
+    "components/SectionDivider",
+    "components/Skills",
+    "utils",
+    "app/head.tsx",
+    "tailwind.config.js"
   ]
 }

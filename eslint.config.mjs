@@ -1,25 +1,37 @@
-import { dirname } from "path";
-import { fileURLToPath } from "url";
-import { FlatCompat } from "@eslint/eslintrc";
+import { defineConfig, globalIgnores } from "eslint/config";
+import nextVitals from "eslint-config-next/core-web-vitals";
+import nextTs from "eslint-config-next/typescript";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-const compat = new FlatCompat({
-  baseDirectory: __dirname,
-});
-
-const eslintConfig = [
-  ...compat.extends("next/core-web-vitals", "next/typescript"),
+const eslintConfig = defineConfig([
+  ...nextVitals,
+  ...nextTs,
   {
-    ignores: [
-      "node_modules/**",
-      ".next/**",
-      "out/**",
-      "build/**",
-      "next-env.d.ts",
-    ],
+    rules: {
+      "@typescript-eslint/no-explicit-any": "error",
+    },
   },
-];
+  globalIgnores([
+    ".next/**",
+    "out/**",
+    "build/**",
+    "next-env.d.ts",
+    // Legacy v1 files, safe to delete (see README)
+    "components/About/**",
+    "components/Contact/**",
+    "components/Experience/**",
+    "components/Footer/**",
+    "components/Hero/**",
+    "components/MobileDivider/**",
+    "components/Navbar/**",
+    "components/Project/**",
+    "components/ProjectModal/**",
+    "components/ScrollProgress/**",
+    "components/SectionDivider/**",
+    "components/Skills/**",
+    "utils/**",
+    "app/head.tsx",
+    "tailwind.config.js",
+  ]),
+]);
 
 export default eslintConfig;

@@ -1,198 +1,120 @@
-// app/api/contact/route.ts
-import type { NextRequest } from "next/server";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
+import { contactSchema, type ContactInput } from "@/lib/contact-schema";
 
-// Simple in-memory rate limiter (per IP) — resets when server restarts (suitable for small portfolios)
-const LIMIT = 6; // requests
-const WINDOW_MS = 1000 * 60 * 15; // 15 minutes
-const store = new Map<string, { count: number; first: number }>();
+/*
+  Contact form endpoint.
+  Uses SendGrid when SENDGRID_API_KEY is set, otherwise SMTP (SMTP_HOST, SMTP_USER, SMTP_PASS).
+  CONTACT_TO overrides the inbox, CONTACT_FROM sets the sender for SMTP.
+*/
 
-type Payload = {
-  name?: string;
-  email?: string;
-  subject?: string;
-  message?: string;
-  hp?: string;
-};
+const LIMIT = 5;
+const WINDOW_MS = 15 * 60 * 1000;
+const hits = new Map<string, { count: number; first: number }>();
 
-function ipFromReq(req: NextRequest) {
-  // Next dev server will be localhost; in production on Vercel you can use x-forwarded-for header
-  const forwarded = req.headers.get("x-forwarded-for") || "";
-  if (forwarded) return forwarded.split(",")[0].trim();
-  try {
-    // req.ip is not available on NextRequest; use connection info if possible, else fallback
-    // In Vercel/Next.js, use x-forwarded-for header, else fallback to 'unknown'
-    return (
-      req.headers.get("x-real-ip") ||
-      req.headers.get("x-forwarded-for")?.split(",")[0].trim() ||
-      "unknown"
-    );
-  } catch {
-    return "unknown";
-  }
+function clientIp(req: NextRequest): string {
+  return req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "unknown";
 }
 
-async function sendViaSendGrid({
-  fromEmail,
-  subject,
-  text,
-}: {
-  fromEmail: string;
-  subject: string;
-  text: string;
-}) {
+function rateLimited(ip: string): boolean {
+  const now = Date.now();
+  const entry = hits.get(ip);
+  if (!entry || now - entry.first > WINDOW_MS) {
+    hits.set(ip, { count: 1, first: now });
+    return false;
+  }
+  entry.count += 1;
+  return entry.count > LIMIT;
+}
+
+const inbox = () => process.env.CONTACT_TO || "iwadhwani029@gmail.com";
+
+function render(data: ContactInput, ip: string) {
+  const subject = `[Portfolio] ${data.topic} from ${data.name}`;
+  const text = [
+    `Name: ${data.name}`,
+    `Email: ${data.email}`,
+    `About: ${data.topic}`,
+    "",
+    data.message,
+    "",
+    `IP: ${ip}`,
+    `Time: ${new Date().toISOString()}`,
+  ].join("\n");
+  return { subject, text };
+}
+
+async function sendWithSendGrid(data: ContactInput, subject: string, text: string) {
   const key = process.env.SENDGRID_API_KEY;
-  if (!key) throw new Error("SENDGRID_API_KEY not set");
-  const body = {
-    personalizations: [
-      { to: [{ email: process.env.CONTACT_TO || "iwadhwani029@gmail.com" }] },
-    ],
-    from: {
-      email: fromEmail || process.env.CONTACT_FROM || "no-reply@example.com",
-    },
-    subject,
-    content: [{ type: "text/plain", value: text }],
-  };
+  // SendGrid only sends from a verified sender, so never use the visitor's address here.
+  const from = process.env.CONTACT_FROM || inbox();
+  if (!key) throw new Error("SendGrid is not set up.");
   const res = await fetch("https://api.sendgrid.com/v3/mail/send", {
     method: "POST",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      personalizations: [{ to: [{ email: inbox() }] }],
+      from: { email: from, name: "Portfolio" },
+      reply_to: { email: data.email, name: data.name },
+      subject,
+      content: [{ type: "text/plain", value: text }],
+    }),
   });
-  if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`SendGrid error: ${res.status} ${err}`);
-  }
-  return true;
+  if (!res.ok) throw new Error(`SendGrid returned ${res.status}`);
 }
 
-async function sendViaSMTP({
-  fromEmail,
-  subject,
-  text,
-}: {
-  fromEmail: string;
-  subject: string;
-  text: string;
-}) {
-  // Lazy require nodemailer to avoid adding if not needed
+async function sendWithSmtp(data: ContactInput, subject: string, text: string) {
+  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, CONTACT_FROM } = process.env;
+  if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS) throw new Error("SMTP is not set up.");
   const nodemailer = (await import("nodemailer")).default;
-  const host = process.env.SMTP_HOST;
-  const port = Number(process.env.SMTP_PORT || 587);
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  if (!host || !user || !pass) throw new Error("SMTP credentials not set");
-
+  const port = Number(SMTP_PORT || 587);
   const transporter = nodemailer.createTransport({
-    host,
+    host: SMTP_HOST,
     port,
     secure: port === 465,
-    auth: { user, pass },
+    auth: { user: SMTP_USER, pass: SMTP_PASS },
   });
-
   await transporter.sendMail({
-    from: fromEmail || process.env.CONTACT_FROM || user,
-    to: process.env.CONTACT_TO || "iwadhwani029@gmail.com",
+    from: CONTACT_FROM || SMTP_USER,
+    to: inbox(),
+    replyTo: `${data.name} <${data.email}>`,
     subject,
     text,
   });
-  return true;
 }
 
 export async function POST(req: NextRequest) {
-  try {
-    const ip = ipFromReq(req);
-    // rate limiting
-    const now = Date.now();
-    const entry = store.get(ip);
-    if (!entry) {
-      store.set(ip, { count: 1, first: now });
-    } else {
-      if (now - entry.first > WINDOW_MS) {
-        store.set(ip, { count: 1, first: now });
-      } else {
-        if (entry.count >= LIMIT) {
-          return NextResponse.json(
-            { message: "Too many requests — try again later." },
-            { status: 429 }
-          );
-        }
-        entry.count += 1;
-        store.set(ip, entry);
-      }
-    }
-
-    const body = (await req.json()) as Payload;
-
-    // honeypot
-    if (body.hp && body.hp.trim()) {
-      return NextResponse.json({ message: "Spam detected." }, { status: 400 });
-    }
-
-    // basic validation
-    const name = (body.name || "").trim();
-    const email = (body.email || "").trim();
-    const subject = (body.subject || "").trim() || "Portfolio message";
-    const message = (body.message || "").trim();
-
-    if (!name || !email || !message) {
-      return NextResponse.json(
-        { message: "Name, email and message are required." },
-        { status: 400 }
-      );
-    }
-    if (!/^\S+@\S+\.\S+$/.test(email)) {
-      return NextResponse.json(
-        { message: "Please provide a valid email address." },
-        { status: 400 }
-      );
-    }
-
-    const text = `Contact form submission\n\nFrom: ${name}\nEmail: ${email}\nSubject: ${subject}\n\nMessage:\n${message}\n\nIP: ${ip}\nTime: ${new Date().toISOString()}`;
-
-    // Try SendGrid first if configured; else nodemailer SMTP; else fallback to 501
-    if (process.env.SENDGRID_API_KEY) {
-      await sendViaSendGrid({
-        fromEmail: email,
-        subject: `[Portfolio] ${subject}`,
-        text,
-      });
-      return NextResponse.json(
-        { message: "Message sent (via SendGrid) — thank you!" },
-        { status: 200 }
-      );
-    } else if (
-      process.env.SMTP_HOST &&
-      process.env.SMTP_USER &&
-      process.env.SMTP_PASS
-    ) {
-      await sendViaSMTP({
-        fromEmail: email,
-        subject: `[Portfolio] ${subject}`,
-        text,
-      });
-      return NextResponse.json(
-        { message: "Message sent (via SMTP) — thank you!" },
-        { status: 200 }
-      );
-    } else {
-      // Provide a friendly message so the user running locally knows how to enable sending
-      return NextResponse.json(
-        {
-          message:
-            "No email backend configured. Please set SENDGRID_API_KEY or SMTP_* env vars. Using mailto fallback is recommended in the UI.",
-        },
-        { status: 501 }
-      );
-    }
-  } catch (err: unknown) {
-    if (err instanceof Error) {
-      return NextResponse.json(
-        { message: `Server error: ${err.message}` },
-        { status: 500 }
-      );
-    }
+  const ip = clientIp(req);
+  if (rateLimited(ip)) {
+    return NextResponse.json({ message: "Too many messages. Please try again in a few minutes." }, { status: 429 });
   }
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ message: "That request did not look right." }, { status: 400 });
+  }
+
+  const parsed = contactSchema.safeParse(body);
+  if (!parsed.success) {
+    // Honeypot hits land here too. Answer the same way so bots learn nothing.
+    return NextResponse.json({ message: "Please check the form and try again." }, { status: 400 });
+  }
+
+  const { subject, text } = render(parsed.data, ip);
+
+  try {
+    if (process.env.SENDGRID_API_KEY) {
+      await sendWithSendGrid(parsed.data, subject, text);
+    } else if (process.env.SMTP_HOST) {
+      await sendWithSmtp(parsed.data, subject, text);
+    } else {
+      return NextResponse.json({ message: "The form is not connected yet." }, { status: 503 });
+    }
+  } catch (error) {
+    console.error("[contact]", error);
+    return NextResponse.json({ message: "The message could not be sent." }, { status: 502 });
+  }
+
+  return NextResponse.json({ message: "Sent" }, { status: 200 });
 }
